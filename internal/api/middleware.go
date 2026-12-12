@@ -1,30 +1,55 @@
 package api
 
 import (
+	"crypto/subtle"
+	"log/slog"
 	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 // Auth returns middleware that validates session cookie or bearer token.
 func (s *Server) Auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 1. Session cookie
-		if s.sessions != nil {
-			if c, err := r.Cookie("session"); err == nil {
-				if s.sessions.Valid(c.Value) {
-					next.ServeHTTP(w, r)
-					return
-				}
-			}
-		}
-		// 2. Bearer token
-		if s.cfg.Token != "" {
-			auth := r.Header.Get("Authorization")
-			if len(auth) > 7 && auth[:7] == "Bearer " && auth[7:] == s.cfg.Token {
-				next.ServeHTTP(w, r)
-				return
-			}
+		if s.validSession(r) || s.validBearer(r) {
+			next.ServeHTTP(w, r)
+			return
 		}
 		writeJSON(w, http.StatusUnauthorized, ErrorResponse{Error: "unauthorized"})
+	})
+}
+
+func (s *Server) validSession(r *http.Request) bool {
+	if s.sessions == nil {
+		return false
+	}
+	cookie, err := r.Cookie("session")
+	return err == nil && s.sessions.Valid(cookie.Value)
+}
+
+func (s *Server) validBearer(r *http.Request) bool {
+	if s.cfg.Token == "" {
+		return false
+	}
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return ok && subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.Token)) == 1
+}
+
+// requestLogger deliberately omits query strings and authentication headers.
+func requestLogger(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		wrapped := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		defer func() {
+			status := wrapped.Status()
+			if status == 0 {
+				status = http.StatusOK
+			}
+			slog.Info("http request", "method", r.Method, "path", r.URL.Path, "status", status, "bytes", wrapped.BytesWritten(), "duration", time.Since(started))
+		}()
+		next.ServeHTTP(wrapped, r)
 	})
 }
 

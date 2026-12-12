@@ -17,6 +17,7 @@ import (
 	"github.com/maxzhang666/ops-tunnel/internal/engine"
 	tunnelssh "github.com/maxzhang666/ops-tunnel/internal/ssh"
 	"github.com/maxzhang666/ops-tunnel/internal/traffic"
+	"github.com/maxzhang666/ops-tunnel/internal/tunnellog"
 )
 
 var version = "dev"
@@ -75,6 +76,9 @@ func main() {
 		slog.Error("failed to save initial config", "err", err)
 		os.Exit(1)
 	}
+	if level, ok := map[string]slog.Level{"debug": slog.LevelDebug, "info": slog.LevelInfo, "warn": slog.LevelWarn, "error": slog.LevelError}[cfg.General.LogLevel]; ok {
+		logLevel.Set(level)
+	}
 
 	slog.Info("config loaded",
 		"sshConnections", len(cfg.SSHConnections),
@@ -112,7 +116,11 @@ func main() {
 		slog.Info("web authentication enabled", "username", webAuth.Username)
 	}
 
-	bus := engine.NewEventBus()
+	logs, logErr := tunnellog.NewRecorder(filepath.Join(dataDir, "logs.db"), logLevel)
+	if logErr != nil {
+		slog.Error("tunnel log persistence unavailable", "err", logErr)
+	}
+	bus := engine.NewEventLogger(engine.NewEventBus(), logs)
 	hostKeys, err := tunnelssh.NewJSONHostKeyStore(filepath.Join(dataDir, "known_hosts.json"))
 	if err != nil {
 		slog.Error("failed to load known hosts", "err", err)
@@ -146,6 +154,7 @@ func main() {
 		Version:     version,
 		Mode:        "server",
 		LogLevelVar: logLevel,
+		Logs:        logs,
 		Sampler:     sampler,
 		TrafficDB:   trafficStore,
 		WebAuth:     webAuth,
@@ -170,24 +179,34 @@ func main() {
 		}
 	}
 
-	go func() {
-		if err := srv.Run(ctx); err != nil {
-			slog.Error("server error", "err", err)
-			os.Exit(1)
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- srv.Run(ctx) }()
+	var serverErr error
+	select {
+	case <-ctx.Done():
+	case serverErr = <-serverDone:
+		if serverErr != nil {
+			slog.Error("server error", "err", serverErr)
 		}
-	}()
-
-	<-ctx.Done()
+	}
 	slog.Info("shutting down...")
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := eng.Shutdown(shutCtx); err != nil {
-		slog.Error("engine shutdown error", "err", err)
-	}
 	if err := srv.Shutdown(shutCtx); err != nil {
 		slog.Error("shutdown error", "err", err)
 	}
+	if err := eng.Shutdown(shutCtx); err != nil {
+		slog.Error("engine shutdown error", "err", err)
+	}
+	logCtx, logCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer logCancel()
+	if err := logs.Close(logCtx); err != nil {
+		slog.Error("tunnel log shutdown error", "err", err)
+	}
 	slog.Info("server stopped")
+	if serverErr != nil {
+		os.Exit(1)
+	}
 }

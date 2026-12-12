@@ -229,12 +229,26 @@
     "configured": "{{count}} 个已配置"
   },
   "log": {
-    "recentLogs": "最近日志",
+    "recentLogs": "隧道日志",
     "filterAll": "全部",
+    "level": "级别",
+    "filterDebug": "调试",
     "filterInfo": "信息",
     "filterWarn": "警告",
     "filterError": "错误",
-    "noEntries": "暂无日志..."
+    "noEntries": "暂无日志",
+    "from": "开始时间（含）",
+    "to": "结束时间（不含）",
+    "invalidRange": "开始时间必须早于结束时间。",
+    "older": "更早",
+    "newer": "更新",
+    "latest": "最新",
+    "live": "实时",
+    "catchingUp": "正在补齐遗漏的日志…",
+    "loadFailed": "无法加载历史日志，实时日志仍可显示。",
+    "unavailable": "历史日志不可用，实时日志可能未保存。",
+    "dropped": "有 {{count}} 条日志未保存。",
+    "retry": "重试"
   },
   "overview": {
     "sshChain": "SSH 链",

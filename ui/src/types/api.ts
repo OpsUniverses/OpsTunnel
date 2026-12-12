@@ -142,6 +142,7 @@ export interface TestResult {
 }
 
 export interface TunnelEvent {
+  logId?: string
   type: string
   tunnelId?: string
   level?: string
@@ -150,9 +151,40 @@ export interface TunnelEvent {
   fields?: Record<string, unknown>
 }
 
+export type TunnelLogLevel = 'debug' | 'info' | 'warn' | 'error'
+
+export interface TunnelLogRecord extends TunnelEvent {
+  logId: string
+}
+
+export interface TunnelLogStatus {
+  available: boolean
+  dropped: number
+  error?: string
+}
+
+export interface TunnelLogQuery {
+  limit?: number
+  before?: string
+  after?: string
+  level?: TunnelLogLevel
+  from?: string
+  to?: string
+}
+
+export interface TunnelLogPage {
+  entries: TunnelLogRecord[]
+  hasMore: boolean
+  nextBefore: string | null
+  nextAfter: string | null
+  cursor: string
+  status: TunnelLogStatus
+}
+
 export interface ApiErrorBody {
   error: string
   details?: { field: string; message: string }[]
+  status?: TunnelLogStatus
 }
 
 export interface GeneralConfig {

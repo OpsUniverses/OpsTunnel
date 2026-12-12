@@ -54,8 +54,12 @@ func (s *tunnelSupervisor) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.state == StateRunning || s.state == StateStarting {
-		return fmt.Errorf("tunnel %s is already %s", s.tunnel.ID, s.state)
+	if s.loopDone != nil {
+		select {
+		case <-s.loopDone:
+		default:
+			return fmt.Errorf("tunnel %s is still %s", s.tunnel.ID, s.state)
+		}
 	}
 
 	s.loopCtx, s.loopCancel = context.WithCancel(context.Background())
@@ -73,17 +77,20 @@ func (s *tunnelSupervisor) Start(ctx context.Context) error {
 func (s *tunnelSupervisor) Stop(ctx context.Context) error {
 	s.mu.Lock()
 
-	if s.state == StateStopped || s.state == StateStopping {
+	if s.state == StateStopped {
 		s.mu.Unlock()
 		return nil
 	}
 
-	s.setState(StateStopping)
-	s.loopCancel()
+	if s.state != StateStopping {
+		s.setState(StateStopping)
+		s.loopCancel()
+	}
+	done := s.loopDone
 	s.mu.Unlock()
 
 	select {
-	case <-s.loopDone:
+	case <-done:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -404,6 +411,13 @@ func (s *tunnelSupervisor) backoffSleep(b BackoffCalc) bool {
 	s.restartCount++
 
 	slog.Info("supervisor backoff", "tunnel", s.tunnel.Name, "delay", delay, "attempt", s.restartCount)
+	s.bus.Publish(Event{
+		Type:     EventTunnelLog,
+		TunnelID: s.tunnel.ID,
+		Level:    "info",
+		Message:  fmt.Sprintf("retrying in %s (attempt %d)", delay, s.restartCount),
+		Fields:   map[string]any{"delayMs": delay.Milliseconds(), "attempt": s.restartCount},
+	})
 
 	select {
 	case <-time.After(delay):

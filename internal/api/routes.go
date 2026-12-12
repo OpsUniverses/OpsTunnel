@@ -30,6 +30,8 @@ func (s *Server) registerRoutes() {
 		}
 		r.Use(MaxBodySize(1 << 20))
 
+		r.Post("/ws-ticket", s.handleWSTicket)
+
 		r.Route("/ssh-connections", func(r chi.Router) {
 			r.Get("/", s.listSSHConnections)
 			r.Post("/", s.createSSHConnection)
@@ -61,6 +63,7 @@ func (s *Server) registerRoutes() {
 		r.Post("/tunnels/{id}/stop", s.stopTunnel)
 		r.Post("/tunnels/{id}/restart", s.restartTunnel)
 		r.Get("/tunnels/{id}/status", s.getTunnelStatus)
+		r.Get("/tunnels/{id}/logs", s.getTunnelLogs)
 
 		r.Get("/settings", s.getSettings)
 		r.Patch("/settings", s.patchSettings)

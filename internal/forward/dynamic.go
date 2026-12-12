@@ -232,7 +232,7 @@ func (f *DynamicForwarder) handleHTTP(conn net.Conn) {
 		return
 	}
 
-	f.log("info", fmt.Sprintf("HTTP CONNECT %s", target))
+	f.log("debug", fmt.Sprintf("HTTP CONNECT %s", target))
 
 	remote, err := f.sshClient.Dial("tcp", target)
 	if err != nil {
@@ -282,7 +282,7 @@ func (f *DynamicForwarder) negotiate(conn net.Conn) error {
 		}
 		if user != f.mapping.Socks5.Username || pass != f.mapping.Socks5.Password {
 			writeAuthResult(conn, false)
-			return fmt.Errorf("auth failed for user %q", user)
+			return fmt.Errorf("auth failed")
 		}
 		writeAuthResult(conn, true)
 	}
@@ -314,7 +314,7 @@ func (f *DynamicForwarder) handleConnect(conn net.Conn, req *Request) {
 	}
 
 	target := req.Target()
-	f.log("info", fmt.Sprintf("CONNECT %s", target))
+	f.log("debug", fmt.Sprintf("CONNECT %s", target))
 
 	remote, err := f.sshClient.Dial("tcp", target)
 	if err != nil {

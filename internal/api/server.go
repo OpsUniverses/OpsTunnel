@@ -15,6 +15,7 @@ import (
 	"github.com/maxzhang666/ops-tunnel/internal/engine"
 	tunnelssh "github.com/maxzhang666/ops-tunnel/internal/ssh"
 	"github.com/maxzhang666/ops-tunnel/internal/traffic"
+	"github.com/maxzhang666/ops-tunnel/internal/tunnellog"
 )
 
 // ServerConfig holds HTTP server settings.
@@ -29,6 +30,7 @@ type ServerConfig struct {
 	LogLevelVar *slog.LevelVar
 	Sampler     TrafficSamplerAPI
 	TrafficDB   TrafficQueryAPI
+	Logs        TunnelLogAPI
 	WebAuth     *config.WebAuth // nil = auth not enabled
 	Sessions    *SessionStore   // nil = use in-memory store (default)
 }
@@ -46,6 +48,12 @@ type TrafficQueryAPI interface {
 	Query(from, to time.Time, step time.Duration) ([]traffic.Sample, error)
 }
 
+// TunnelLogAPI provides persisted tunnel history and persistence health.
+type TunnelLogAPI interface {
+	Query(context.Context, string, tunnellog.Query) (tunnellog.Page, error)
+	Status() tunnellog.Status
+}
+
 // Server is the HTTP API server.
 type Server struct {
 	cfg      ServerConfig
@@ -59,15 +67,17 @@ type Server struct {
 	http     *http.Server
 	sessions *SessionStore
 	webAuth  *webAuthConfig
+	tickets  wsTicketStore
+
+	requestMu sync.Mutex
+	closing   bool
+	requests  map[*activeRequest]struct{}
+	drained   chan struct{}
 }
 
 // NewServer creates an API server with the given config store.
 func NewServer(cfg ServerConfig, store config.Store, data *config.Config, eng engine.Engine, bus engine.EventBus, hostKeys tunnelssh.HostKeyStore) *Server {
 	r := chi.NewRouter()
-	r.Use(SecurityHeaders)
-	r.Use(middleware.Logger)
-	r.Use(middleware.Recoverer)
-	r.Use(CORS)
 
 	sessions := cfg.Sessions
 	if sessions == nil {
@@ -83,6 +93,8 @@ func NewServer(cfg ServerConfig, store config.Store, data *config.Config, eng en
 		data:     data,
 		router:   r,
 		sessions: sessions,
+		requests: make(map[*activeRequest]struct{}),
+		drained:  make(chan struct{}),
 	}
 
 	if cfg.WebAuth != nil {
@@ -91,6 +103,12 @@ func NewServer(cfg ServerConfig, store config.Store, data *config.Config, eng en
 			PasswordHash: cfg.WebAuth.PasswordHash,
 		}
 	}
+
+	r.Use(SecurityHeaders)
+	r.Use(s.trackRequests)
+	r.Use(requestLogger)
+	r.Use(middleware.Recoverer)
+	r.Use(CORS)
 
 	s.registerRoutes()
 	return s
@@ -115,16 +133,23 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) Run(ctx context.Context) error {
-	s.http = &http.Server{
+	server := &http.Server{
 		Addr:    s.cfg.ListenAddr,
 		Handler: s.router,
 		BaseContext: func(_ net.Listener) context.Context {
 			return ctx
 		},
 	}
+	s.requestMu.Lock()
+	if s.closing {
+		s.requestMu.Unlock()
+		return nil
+	}
+	s.http = server
+	s.requestMu.Unlock()
 
 	slog.Info("server starting", "addr", s.cfg.ListenAddr)
-	if err := s.http.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}
 	return nil
@@ -136,8 +161,35 @@ func (s *Server) StartSessionCleanup(interval time.Duration, done <-chan struct{
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
-	if s.http != nil {
-		return s.http.Shutdown(ctx)
+	s.requestMu.Lock()
+	if s.drained == nil {
+		s.drained = make(chan struct{})
 	}
-	return nil
+	var cancels []context.CancelFunc
+	if !s.closing {
+		s.closing = true
+		cancels = make([]context.CancelFunc, 0, len(s.requests))
+		for request := range s.requests {
+			cancels = append(cancels, request.cancel)
+		}
+		if len(s.requests) == 0 {
+			close(s.drained)
+		}
+	}
+	drained, server := s.drained, s.http
+	s.requestMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	if server != nil {
+		if err := server.Shutdown(ctx); err != nil {
+			return err
+		}
+	}
+	select {
+	case <-drained:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

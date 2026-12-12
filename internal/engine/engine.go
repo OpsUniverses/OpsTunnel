@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -25,6 +26,7 @@ type eng struct {
 	hostKeys tunnelssh.HostKeyStore
 	mu       sync.RWMutex
 	sups     map[string]*tunnelSupervisor
+	closing  bool
 }
 
 func NewEngine(cfg *config.Config, bus EventBus, hostKeys tunnelssh.HostKeyStore) Engine {
@@ -79,6 +81,9 @@ func (e *eng) getOrCreateSupervisor(t *config.Tunnel) (*tunnelSupervisor, error)
 func (e *eng) StartTunnel(ctx context.Context, id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.closing {
+		return fmt.Errorf("engine is shutting down")
+	}
 	t, err := e.findTunnel(id)
 	if err != nil {
 		return err
@@ -98,15 +103,22 @@ func (e *eng) StopTunnel(ctx context.Context, id string) error {
 		return nil
 	}
 	err := sup.Stop(ctx)
-	delete(e.sups, id)
+	if err == nil {
+		delete(e.sups, id)
+	}
 	return err
 }
 
 func (e *eng) RestartTunnel(ctx context.Context, id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.closing {
+		return fmt.Errorf("engine is shutting down")
+	}
 	if sup, ok := e.sups[id]; ok {
-		sup.Stop(ctx)
+		if err := sup.Stop(ctx); err != nil {
+			return err
+		}
 		delete(e.sups, id)
 	}
 	t, err := e.findTunnel(id)
@@ -153,15 +165,26 @@ func (e *eng) Events() EventBus { return e.bus }
 func (e *eng) Shutdown(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.closing = true
 	var wg sync.WaitGroup
+	errs := make(chan error, len(e.sups))
 	for _, sup := range e.sups {
 		wg.Add(1)
 		go func(s *tunnelSupervisor) {
 			defer wg.Done()
-			s.Stop(ctx)
+			if err := s.Stop(ctx); err != nil {
+				errs <- err
+			}
 		}(sup)
 	}
 	wg.Wait()
-	e.sups = make(map[string]*tunnelSupervisor)
-	return nil
+	close(errs)
+	var err error
+	for stopErr := range errs {
+		err = errors.Join(err, stopErr)
+	}
+	if err == nil {
+		clear(e.sups)
+	}
+	return err
 }

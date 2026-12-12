@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { api } from '@/lib/api'
+import { eventSocket } from '@/lib/ws'
 
 export default function LoginPage() {
   const { t } = useTranslation()
@@ -23,6 +24,7 @@ export default function LoginPage() {
     setLoading(true)
     try {
       await api.login({ username, password, rememberMe })
+      void eventSocket.connect()
       queryClient.setQueryData(['auth', 'check'], { required: true, authenticated: true })
       navigate('/dashboard', { replace: true })
     } catch {

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/maxzhang666/ops-tunnel/internal/api"
@@ -15,6 +16,7 @@ import (
 	"github.com/maxzhang666/ops-tunnel/internal/engine"
 	tunnelssh "github.com/maxzhang666/ops-tunnel/internal/ssh"
 	"github.com/maxzhang666/ops-tunnel/internal/traffic"
+	"github.com/maxzhang666/ops-tunnel/internal/tunnellog"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -51,8 +53,15 @@ func main() {
 		slog.Error("failed to save initial config", "err", err)
 		os.Exit(1)
 	}
+	if level, ok := map[string]slog.Level{"debug": slog.LevelDebug, "info": slog.LevelInfo, "warn": slog.LevelWarn, "error": slog.LevelError}[cfg.General.LogLevel]; ok {
+		logLevel.Set(level)
+	}
 
-	bus := engine.NewEventBus()
+	logs, logErr := tunnellog.NewRecorder(filepath.Join(*dataDir, "logs.db"), logLevel)
+	if logErr != nil {
+		slog.Error("tunnel log persistence unavailable", "err", logErr)
+	}
+	bus := engine.NewEventLogger(engine.NewEventBus(), logs)
 	hostKeys, err := tunnelssh.NewJSONHostKeyStore(filepath.Join(*dataDir, "known_hosts.json"))
 	if err != nil {
 		slog.Error("failed to load known hosts", "err", err)
@@ -95,6 +104,7 @@ func main() {
 		Mode:        "desktop",
 		WsPort:      port,
 		LogLevelVar: logLevel,
+		Logs:        logs,
 		Sampler:     sampler,
 		TrafficDB:   trafficStore,
 	}, store, cfg, eng, bus, hostKeys)
@@ -117,16 +127,35 @@ func main() {
 	InitI18n(cfg)
 	syncAutoStart(cfg, bus)
 	app := NewApp(cfg, store, eng, bus)
+	var shutdownOnce sync.Once
+	shutdown := func() {
+		shutdownOnce.Do(func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := srv.Shutdown(shutCtx); err != nil {
+				slog.Error("API shutdown error", "err", err)
+			}
+			if err := eng.Shutdown(shutCtx); err != nil {
+				slog.Error("engine shutdown error", "err", err)
+			}
+			logCtx, logCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer logCancel()
+			if err := logs.Close(logCtx); err != nil {
+				slog.Error("tunnel log shutdown error", "err", err)
+			}
+		})
+	}
+	defer shutdown()
 
 	slog.Info("desktop starting", "api", fmt.Sprintf("http://localhost:%d", port))
 
 	if err := wails.Run(&options.App{
-		Title:            "OpsTunnel",
-		Width:            1060,
-		Height:           832,
-		DisableResize:    true,
-		StartHidden:      false,
-		Bind: []interface{}{app},
+		Title:         "OpsTunnel",
+		Width:         1060,
+		Height:        832,
+		DisableResize: true,
+		StartHidden:   false,
+		Bind:          []interface{}{app},
 		AssetServer: &assetserver.Options{
 			Assets:  frontendAssets,
 			Handler: srv.Handler(),
@@ -137,21 +166,11 @@ func main() {
 			if app.trayEnd != nil {
 				app.trayEnd()
 			}
-			// Cleanup runs in background so the window closes instantly
-			go func() {
-				shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				done := make(chan struct{})
-				go func() {
-					eng.Shutdown(shutCtx)
-					close(done)
-				}()
-				srv.Shutdown(shutCtx)
-				<-done
-			}()
+			shutdown()
 		},
 	}); err != nil {
 		slog.Error("wails error", "err", err)
+		shutdown()
 		os.Exit(1)
 	}
 }

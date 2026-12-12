@@ -19,6 +19,7 @@ const (
 )
 
 type Event struct {
+	LogID    uint64         `json:"logId,omitempty,string"`
 	Type     EventType      `json:"type"`
 	TunnelID string         `json:"tunnelId,omitempty"`
 	Level    string         `json:"level,omitempty"`

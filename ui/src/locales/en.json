@@ -232,12 +232,26 @@
     "configured": "{{count}} configured"
   },
   "log": {
-    "recentLogs": "Recent Logs",
+    "recentLogs": "Tunnel Logs",
     "filterAll": "All",
+    "level": "Level",
+    "filterDebug": "Debug",
     "filterInfo": "Info",
     "filterWarn": "Warn",
     "filterError": "Error",
-    "noEntries": "No log entries yet..."
+    "noEntries": "No log entries",
+    "from": "From (inclusive)",
+    "to": "To (exclusive)",
+    "invalidRange": "Start time must be earlier than end time.",
+    "older": "Older",
+    "newer": "Newer",
+    "latest": "Latest",
+    "live": "Live",
+    "catchingUp": "Recovering missed logs…",
+    "loadFailed": "Could not load log history. Live logs remain available.",
+    "unavailable": "Log history is unavailable. Live logs are not guaranteed to be saved.",
+    "dropped": "{{count}} log records were not saved.",
+    "retry": "Retry"
   },
   "overview": {
     "sshChain": "SSH Chain",

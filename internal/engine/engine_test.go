@@ -195,3 +195,16 @@ func TestEngine_StopDuringBackoff(t *testing.T) {
 		t.Errorf("State = %s, want stopped", st.State)
 	}
 }
+
+func TestEngine_RejectsStartAfterShutdown(t *testing.T) {
+	eng := NewEngine(testConfig(), NewEventBus(), tunnelssh.NewNoopHostKeyStore())
+	if err := eng.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.StartTunnel(context.Background(), "tun-1"); err == nil {
+		t.Fatal("start after shutdown would publish into a closed log writer")
+	}
+	if err := eng.RestartTunnel(context.Background(), "tun-1"); err == nil {
+		t.Fatal("restart after shutdown would publish into a closed log writer")
+	}
+}
